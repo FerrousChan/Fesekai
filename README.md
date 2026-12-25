@@ -38,9 +38,10 @@ JP 不预装，首次打开后由抓取生成。
 
 环境要求：
 
-- Android Studio（JDK 17）
-- Android SDK Platform 37（compileSdk 37 / targetSdk 37）
-- Python 3.12（Chaquopy 构建依赖）
+- Android Studio（AGP 9.1.1 / Gradle 9.3.1）
+- 完整 JDK 17 或更高（需要包含 `javac`，例如 Android Studio 自带 JBR 或 JDK 17+）
+- Android SDK Platform 37（compileSdk 37 / targetSdk 37）与 Build Tools 36.0.0+
+- Python 3.12（Chaquopy 构建依赖，须为 3.12.x）
 
 Python 路径：
 
@@ -85,7 +86,7 @@ gradlew.bat assembleRelease
 
 ## 许可证
 
-暂未提供开源许可证（All rights reserved）。未经许可请勿复用或再分发本项目代码。
+[MIT License](LICENSE) —— 可自由使用、修改、分发（请保留版权与许可声明）。
 
 ## 关于 AI 生成与真人参与
 
