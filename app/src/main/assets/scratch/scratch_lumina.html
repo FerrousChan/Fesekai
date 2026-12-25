@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>LUMINA大奖赛</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { background:#0d0d0d; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:10px;
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; overflow:hidden; user-select:none; }
+  #stage { position:relative; width:min(98vw, 640px); }
+  #card { position:relative; border-radius:12px; overflow:hidden; box-shadow:0 14px 44px rgba(0,0,0,.75); }
+  canvas { display:block; width:100%; }
+  #scratch { position:absolute; left:0; top:0; cursor:grab; touch-action:none; }
+  #result { position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column;
+    background:rgba(6,6,8,.42); color:#fff; text-align:center; padding:24px; }
+  #result.show { display:flex; animation:pop .38s cubic-bezier(.2,1.4,.4,1); }
+  @keyframes pop { from{opacity:0;transform:scale(.9)} to{opacity:1;transform:scale(1)} }
+  #result .big { font-size:42px; font-weight:800; margin-bottom:8px; text-shadow:0 3px 14px rgba(0,0,0,.9), 0 0 26px rgba(0,0,0,.7); }
+  #result .sub { font-size:14px; margin-bottom:22px; line-height:1.7; color:#f2f2f2; text-shadow:0 2px 10px rgba(0,0,0,.95); }
+  #result button { padding:11px 30px; border:none; border-radius:99px; font-size:15px;
+    background:rgba(255,255,255,.92); color:#111; font-weight:700; box-shadow:0 6px 20px rgba(0,0,0,.5); }
+  #progress { position:absolute; right:6px; top:-30px; font-size:13px; color:#d8d8d8; letter-spacing:1px;
+    text-shadow:0 2px 8px rgba(0,0,0,.9); display:none; white-space:nowrap; }
+  #toast { position:absolute; left:50%; top:8%; transform:translateX(-50%) scale(.9); padding:9px 22px;
+    border-radius:99px; background:rgba(12,12,14,.82); color:#ffd86b; font-size:15px; font-weight:700;
+    letter-spacing:1px; box-shadow:0 6px 22px rgba(0,0,0,.6); opacity:0; transition:opacity .28s, transform .28s;
+    pointer-events:none; white-space:nowrap; z-index:20; }
+  #toast.show { opacity:1; transform:translateX(-50%) scale(1); }
+  #drawBar { position:absolute; left:0; right:0; bottom:5%; display:none; justify-content:center; pointer-events:none; }
+  #drawBar.show { display:flex; animation:pop .4s cubic-bezier(.2,1.4,.4,1); }
+  #drawBtn { pointer-events:auto; padding:14px 54px; border:none; border-radius:99px; font-size:19px;
+    font-weight:800; letter-spacing:3px; color:#2b1112; cursor:pointer;
+    background:linear-gradient(135deg,#ffe9a8,#ffd86b 45%,#f5c04a);
+    box-shadow:0 8px 26px rgba(0,0,0,.55), 0 0 0 3px rgba(255,255,255,.35) inset;
+    animation:pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { transform:scale(1); box-shadow:0 8px 26px rgba(0,0,0,.55); }
+    50% { transform:scale(1.05); box-shadow:0 10px 32px rgba(255,216,107,.55); } }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="progress"></div>
+  <div id="toast"></div>
+  <div id="card">
+    <canvas id="face"></canvas>
+    <canvas id="scratch"></canvas>
+    <div id="drawBar"><button id="drawBtn">开 奖</button></div>
+    <div id="result">
+      <div class="big" id="rTitle"></div>
+      <div class="sub" id="rSub"></div>
+      <button id="againBtn">再来一张</button>
+    </div>
+  </div>
+</div>
+<script>
+const TICKETS = __TICKETS_JSON__;
+const INF = __INF_JSON__;
+/*__INF_GEN__*/
+const BG_SRC = "data:image/jpeg;base64,__BG_BASE64__";
+
+const W = 560, BG_COLOR = "#1a1a1a", BG_ALPHA = 90 / 255;
+
+/* 视口适配：票面按高度缩放（否则桌面端「开奖」按钮会被任务栏/窗口底遮住） */
+const STAGE_MAX = 640;
+let _stageH = 0;
+function fitStage(h){
+  if (h) _stageH = h;
+  try {
+    const st = document.getElementById('stage');
+    const vw = window.innerWidth || document.documentElement.clientWidth || 400;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const availH = Math.max(240, vh - 16);
+    const w = Math.min(vw * 0.98, STAGE_MAX, availH * (W / (_stageH || 1)));
+    st.style.width = Math.floor(w) + 'px';
+  } catch (e) {}
+}
+window.addEventListener('resize', function(){ if (_stageH) fitStage(); });
+
+const STAGES = ["预赛", "复赛", "1/4决赛", "半决赛", "决赛"];
+const G = { mx: 26, labw: 62, ytop: 96, nameh: 34, ch: 46, gap: 4, prizh: 44 };
+G.cw = (W - 2 * G.mx - G.labw - 3 * 8) / 4;
+G.x0 = G.mx + G.labw;
+G.yt = G.ytop + G.nameh;
+G.yp = G.yt + 5 * (G.ch + G.gap) + 4;
+G.ybot = G.yp + G.prizh;
+/* ===== L50 三玩法附加几何 ===== */
+const G50 = { lab1: 84, p2lab: 452, p2y: 460, p2h: 44, nx: G.mx + 92, nw: 104, pw: 92,
+              p3lab: 522, p3y: 530, p3h: 46, p3gap: 6 };
+G50.px = W - G.mx - G50.pw;
+G50.gw = (W - 2 * G.mx - 3 * 8) / 4;
+G50.p3bot = G50.p3y + 2 * (G50.p3h + G50.p3gap);
+G50.H = G50.p3bot + 110;
+/* ===== L20：只有 玩法一 + 玩法二（无玩法三）===== */
+const G2 = { lab1: 84, p2lab: 452, p2y: 460, p2h: 44, nx: G.mx + 92, nw: 104, pw: 92 };
+G2.px = W - G.mx - G2.pw;
+G2.foot = G2.p2y + G2.p2h + 22;
+G2.H = G2.p2y + G2.p2h + 110;
+const EN = [['Minori♡', '#ffccaa'], ['Haruka♡', '#99ccff'], ['Airi♡', '#ffaacc'], ['Shizuku♡', '#99eedd']];
+let H = G.ybot + 110;
+
+const fFace = document.getElementById('face'), fx = fFace.getContext('2d');
+const sc = document.getElementById('scratch'), sx2 = sc.getContext('2d');
+const drawBar = document.getElementById('drawBar'), drawBtn = document.getElementById('drawBtn');
+const resultBox = document.getElementById('result');
+let TICKET = TICKETS[0], idx = 0;
+let revealed = false, drawing = false, last = null, tick = 0, curBalance = 0;
+let bgImg = null, bgReady = false, revealTimers = [];
+
+function rr(c, x, y, w, h, r) {
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+function fmtAmt(n) {
+  n = Math.round(n);
+  return n >= 10000 ? (n / 10000) + "W P" : n.toLocaleString() + " P";
+}
+function blend(hex, f) {
+  const c = hex.replace('#',''), b = '1f2430';
+  let out = '#';
+  for (let i = 0; i < 3; i++) {
+    const v = Math.round(parseInt(c.substr(i*2,2),16) * f + parseInt(b.substr(i*2,2),16) * (1-f));
+    out += v.toString(16).padStart(2,'0');
+  }
+  return out;
+}
+function drawBgLayer(c) {
+  if (!bgImg || !bgReady) return;
+  const r = Math.max(W / bgImg.width, H / bgImg.height);
+  const sw = W / r, sh = H / r;
+  c.drawImage(bgImg, (bgImg.width - sw) / 2, (bgImg.height - sh) * 0.3, sw, sh, 0, 0, W, H);
+}
+
+function drawFace(reveal) {
+  fx.clearRect(0, 0, W, H);
+  fx.fillStyle = BG_COLOR; fx.fillRect(0, 0, W, H);
+  if (bgImg && bgReady) { fx.save(); fx.globalAlpha = BG_ALPHA; drawBgLayer(fx); fx.restore(); }
+
+  fx.textAlign = 'center'; fx.textBaseline = 'alphabetic';
+  fx.fillStyle = '#f5d08a'; fx.font = 'bold 32px "Microsoft YaHei"';
+  fx.fillText(TICKET.title || 'LUMINA大奖赛', W / 2, 40);
+  fx.fillStyle = '#a88c8c'; fx.font = '13px "Microsoft YaHei"';
+  fx.fillText('面值 ' + TICKET.face + '积分 · 最高奖 ' + Number(TICKET.maxPrize).toLocaleString() + ' P', W / 2, 68);
+  fx.textAlign = 'right'; fx.fillStyle = '#d9d2c8'; fx.font = '12px "Microsoft YaHei"';
+  fx.fillText((TICKET.code || ('L' + TICKET.face)) + '-' + String(TICKET.serial).padStart(6, '0'), W - 20, 16);
+
+  if (TICKET.l50 || TICKET.l20) {
+    fx.textAlign = 'left'; fx.textBaseline = 'middle';
+    fx.fillStyle = '#ece0e0'; fx.font = 'bold 15px "Microsoft YaHei"';
+    fx.fillText('玩法一', G.mx, G50.lab1);
+  }
+  const ms = TICKET.members || [];
+  for (let i = 0; i < Math.min(4, ms.length); i++) {
+    const m = ms[i], col = m.color || '#fff', win = !!m.hit;
+    const x = G.x0 + i * (G.cw + 8);
+    // 框（未开奖：统一白色；开奖后：全胜=成员色，未中=灰）
+    const bc = reveal ? (win ? col : '#8a8f9a') : '#ffffff';
+    rr(fx, x, G.ytop, G.cw, G.ybot - G.ytop, 14); fx.lineWidth = reveal && win ? 2 : 1.2; fx.strokeStyle = bc; fx.stroke();
+    // 名字
+    fx.textAlign = 'center'; fx.textBaseline = 'middle';
+    fx.fillStyle = col; fx.font = 'bold 14px "Microsoft YaHei"';
+    fx.fillText(m.name || '', x + G.cw / 2, G.ytop + G.nameh / 2);
+    fx.beginPath(); fx.moveTo(x + 8, G.ytop + G.nameh); fx.lineTo(x + G.cw - 8, G.ytop + G.nameh);
+    fx.lineWidth = 1; fx.strokeStyle = blend(col, 0.35); fx.stroke();
+    // 5 阶段
+    const w = Number(m.wins || 0);
+    for (let s = 0; s < 5; s++) {
+      const y = G.yt + s * (G.ch + G.gap);
+      if (s) { fx.beginPath(); fx.moveTo(x + 10, y - 2); fx.lineTo(x + G.cw - 10, y - 2); fx.strokeStyle = '#333846'; fx.lineWidth = 0.8; fx.stroke(); }
+      fx.textAlign = 'center'; fx.textBaseline = 'middle';
+      if (win || s < w) {
+        fx.fillStyle = col; fx.font = 'bold 17px "Microsoft YaHei"'; fx.fillText('胜利↓', x + G.cw / 2, y + G.ch / 2);
+      } else if (s === w) {
+        fx.fillStyle = '#e56a6a'; fx.font = 'bold 17px "Microsoft YaHei"'; fx.fillText('淘汰×', x + G.cw / 2, y + G.ch / 2);
+      } else {
+        fx.fillStyle = '#6a6f7a'; fx.font = '15px "Microsoft YaHei"'; fx.fillText('—', x + G.cw / 2, y + G.ch / 2);
+      }
+    }
+    // Prize（金额一直用成员色）
+    fx.beginPath(); fx.moveTo(x + 8, G.yp - 2); fx.lineTo(x + G.cw - 8, G.yp - 2);
+    fx.strokeStyle = blend(col, 0.35); fx.lineWidth = 1; fx.stroke();
+    fx.textAlign = 'center'; fx.textBaseline = 'middle';
+    fx.fillStyle = col; fx.font = 'bold 17px "Microsoft YaHei"';
+    fx.fillText(fmtAmt(m.prize || 0), x + G.cw / 2, G.yp + G.prizh / 2);
+  }
+
+  // 行标题
+  fx.textAlign = 'right'; fx.textBaseline = 'middle';
+  fx.font = 'bold 15px "Microsoft YaHei"'; fx.fillStyle = '#ece0e0';
+  for (let s = 0; s < 5; s++) fx.fillText(STAGES[s], G.mx + G.labw - 8, G.yt + s * (G.ch + G.gap) + G.ch / 2);
+  fx.fillText('Prize', G.mx + G.labw - 8, G.yp + G.prizh / 2);
+
+  if (TICKET.l50 || TICKET.l20) drawL50Areas(reveal);
+
+  // 底部
+  const ry = TICKET.l50 ? (G50.p3bot + 16) : (TICKET.l20 ? G2.foot : (G.ybot + 22));
+  fx.textAlign = 'center'; fx.textBaseline = 'middle';
+  if (reveal) {
+    if (TICKET.total > 0) { fx.fillStyle = '#f5d08a'; fx.font = '19px "Microsoft YaHei"';
+      fx.fillText('恭喜中奖！获得 ' + Number(TICKET.total).toLocaleString() + ' 积分', W / 2, ry); }
+    else { fx.fillStyle = '#a88c8c'; fx.font = '19px "Microsoft YaHei"'; fx.fillText('很遗憾，未中奖', W / 2, ry); }
+  } else {
+    fx.fillStyle = '#c9b3b3'; fx.font = '15px "Microsoft YaHei"';
+    fx.fillText('刮开绿框内的涂层 → 再按「开奖」', W / 2, ry);
+  }
+  fx.font = '12px "Microsoft YaHei"'; fx.fillStyle = '#0a1a0a';
+  fx.fillText(TICKET.l50 ? '玩法一：全胜得该列奖金 ｜ 玩法二猜中冠军 / 玩法三集齐四色 → 各得「奖励」（可叠加 ×2）'
+    : (TICKET.l20 ? '玩法一：全胜得该列奖金 ｜ 玩法二：猜中冠军 → 得「奖励」'
+                  : '每列从上到下都是「胜利↓」= 全胜，得该列奖金'), W / 2, ry + 26);
+}
+
+function drawL50Areas(reveal) {
+  // ---- 玩法二 ----
+  fx.textAlign = 'left'; fx.textBaseline = 'middle';
+  fx.fillStyle = '#ece0e0'; fx.font = 'bold 15px "Microsoft YaHei"';
+  fx.fillText('玩法二', G.mx, G50.p2lab);
+  fx.fillText('我猜的冠军', G.mx, G50.p2y + G50.p2h / 2);
+  fx.textAlign = 'right';
+  fx.fillText('奖励', G50.px - 10, G50.p2y + G50.p2h / 2);
+  // 名字盒
+  rr(fx, G50.nx, G50.p2y, G50.nw, G50.p2h, 9); fx.lineWidth = 1.2; fx.strokeStyle = '#ffffff'; fx.stroke();
+  const gi = Number(TICKET.guess || 0) % 4;
+  const gm = (TICKET.members || [])[gi] || {name: '', color: '#ffffff'};
+  fx.textAlign = 'center'; fx.fillStyle = gm.color || '#ffffff'; fx.font = 'bold 14px "Microsoft YaHei"';
+  fx.fillText(gm.name || '', G50.nx + G50.nw / 2, G50.p2y + G50.p2h / 2);
+  // 奖励盒
+  rr(fx, G50.px, G50.p2y, G50.pw, G50.p2h, 9); fx.lineWidth = 1.4;
+  fx.strokeStyle = reveal ? (TICKET.rewardHit ? '#f5d08a' : '#8a8f9a') : '#ffffff'; fx.stroke();
+  fx.fillStyle = '#f5d08a'; fx.font = 'bold 17px "Microsoft YaHei"';
+  fx.fillText(fmtAmt(TICKET.reward || 0), G50.px + G50.pw / 2, G50.p2y + G50.p2h / 2);
+  if (reveal && Number(TICKET.rewardN || 0) === 2) {
+    fx.textAlign = 'right'; fx.font = 'bold 11px "Microsoft YaHei"';
+    fx.fillText('×2', G50.px + G50.pw - 4, G50.p2y + 10);
+  }
+
+  // ---- 玩法三（仅 L50）----
+  if (!TICKET.l50) return;
+  fx.textAlign = 'left'; fx.fillStyle = '#ece0e0'; fx.font = 'bold 15px "Microsoft YaHei"';
+  fx.fillText('玩法三', G.mx, G50.p3lab);
+  for (let i = 0; i < 8; i++) {
+    const r_ = Math.floor(i / 4), c_ = i % 4;
+    const x = G.mx + c_ * (G50.gw + 8), y = G50.p3y + r_ * (G50.p3h + G50.p3gap);
+    rr(fx, x, y, G50.gw, G50.p3h, 9); fx.lineWidth = 1.2; fx.strokeStyle = '#ffffff'; fx.stroke();
+    const ci = Number((TICKET.colors || [])[i] || 0) % 4;
+    fx.textAlign = 'center'; fx.fillStyle = EN[ci][1];
+    fx.font = '16px "Yu Gothic", "Segoe UI Symbol", "Microsoft YaHei"';
+    fx.fillText(EN[ci][0], x + G50.gw / 2, y + G50.p3h / 2);
+  }
+}
+
+function coatBox(c, x, y, w, h, r) {
+  c.save(); rr(c, x, y, w, h, r); c.clip();
+  c.fillStyle = BG_COLOR; c.fillRect(x, y, w, h);
+  c.globalAlpha = BG_ALPHA; if (bgReady) drawBgLayer(c); c.globalAlpha = 1;
+  c.restore();
+  rr(c, x, y, w, h, r); c.lineWidth = 1.2; c.strokeStyle = '#ffffff'; c.stroke();
+}
+
+function buildScratch() {
+  revealTimers.forEach(clearTimeout); revealTimers = [];
+  sc.style.display = 'block'; sc.style.transition = 'none'; sc.style.opacity = '1';
+  sc.width = W; sc.height = H;
+  const c = sx2;
+  c.clearRect(0, 0, W, H);
+  // 涂层 = 背景图（无图案），盖住 4 列的「阶段区」
+  const x1 = G.x0 - 3, y1 = G.yt - 2, w1 = W - G.mx - x1 + 3, h1 = RECT_BOTTOM() - y1;
+  c.save();
+  c.beginPath(); c.rect(x1, y1, w1, h1); c.clip();
+  c.fillStyle = BG_COLOR; c.fillRect(0, 0, W, H);
+  c.globalAlpha = BG_ALPHA; if (bgReady) drawBgLayer(c); c.globalAlpha = 1;
+  c.restore();
+  // 「框框提前画出来」：在涂层上重新描 4 个列框
+  for (let i = 0; i < 4; i++) {
+    const x = G.x0 + i * (G.cw + 8);
+    rr(c, x, G.ytop, G.cw, G.ybot - G.ytop, 14);
+    c.lineWidth = 1.2; c.strokeStyle = '#ffffff'; c.stroke();
+  }
+  if (TICKET.l50 || TICKET.l20) {
+    coatBox(c, G50.nx, G50.p2y, G50.nw, G50.p2h, 9);      // 猜的冠军（名字）
+    coatBox(c, G50.px, G50.p2y, G50.pw, G50.p2h, 9);      // 奖励
+    if (TICKET.l50) {
+      for (let i = 0; i < 8; i++) {                        // 玩法三 8 格
+        const r_ = Math.floor(i / 4), c_ = i % 4;
+        coatBox(c, G.mx + c_ * (G50.gw + 8), G50.p3y + r_ * (G50.p3h + G50.p3gap), G50.gw, G50.p3h, 9);
+      }
+    }
+  }
+}
+function RECT_BOTTOM() { return G.ybot - 4; }   // 涂层盖到 Prize 行 → 奖金不提前露出
+
+/* ===== 刮开交互 ===== */
+function toCanvas(e) {
+  const r = sc.getBoundingClientRect();
+  const t = e.touches ? e.touches[0] : e;
+  return { x: (t.clientX - r.left) * (W / r.width), y: (t.clientY - r.top) * (H / r.height) };
+}
+function scratchAt(p) {
+  const c = sx2;
+  c.save(); c.globalCompositeOperation = 'destination-out';
+  c.lineWidth = 46; c.lineCap = 'round'; c.lineJoin = 'round';
+  if (last) { c.beginPath(); c.moveTo(last.x, last.y); c.lineTo(p.x, p.y); c.stroke(); }
+  else { c.beginPath(); c.arc(p.x, p.y, 23, 0, Math.PI * 2); c.fill(); }
+  c.restore();
+  last = p;
+}
+function ratioCleared() {
+  const d = sx2.getImageData(0, 0, W, H).data;
+  let cl = 0, tot = 0;
+  for (let i = 3; i < d.length; i += 4 * 23) { tot++; if (d[i] < 120) cl++; }
+  return tot ? cl / tot : 0;
+}
+function checkReveal() { if (!revealed && ratioCleared() >= 0.55) { revealed = true; drawBar.classList.add('show'); } }
+
+function openPrize() {
+  if (drawBtn.disabled) return;
+  drawBtn.disabled = true; drawBtn.textContent = '开 奖 中 …';
+  drawBtn.style.animation = 'none'; drawBtn.style.opacity = '.85';
+  setTimeout(function () {
+    drawBar.classList.remove('show');
+    revealTimers.forEach(clearTimeout); revealTimers = [];
+    sc.style.transition = 'opacity .4s'; sc.style.opacity = '0';
+    revealTimers.push(setTimeout(function () { sc.style.display = 'none'; }, 420));
+    revealTimers.push(setTimeout(function () { drawFace(true); }, 150));
+    const bal = (typeof TICKET.balance === 'number' && TICKET.balance > 0)
+      ? '<br><span style="opacity:.8;font-size:13px">余额：' + Number(TICKET.balance).toLocaleString() + ' P</span>' : '';
+    const t1 = document.getElementById('rTitle'), t2 = document.getElementById('rSub');
+    if (TICKET.total > 0) {
+      t1.textContent = '+' + fmtAmt(TICKET.total); t1.style.color = '#ffd86b';
+      t2.innerHTML = '恭喜中奖！<br>努力终有回报～' + bal;
+    } else {
+      t1.textContent = '未中奖'; t1.style.color = '#e0e0e0';
+      t2.innerHTML = '这次没有全胜的成员……下次再来！' + bal;
+    }
+    resultBox.classList.add('show');
+    if (typeof TICKET.balance === 'number') { curBalance = TICKET.balance; updateProgress(); }
+  }, 900);
+}
+
+function updateProgress() {
+  const p = document.getElementById('progress');
+  if (!p) return;
+  p.textContent = (TICKETS.length > 1 ? ('第 ' + (idx + 1) + ' / ' + TICKETS.length + ' 张 · ') : '')
+    + ('余额 ' + Number(curBalance).toLocaleString() + ' P');
+  p.style.display = 'block';
+}
+let toastTimer = null;
+function showToast(text) {
+  const el = document.getElementById('toast'); if (!el) return;
+  el.textContent = text; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(function () { el.classList.remove('show'); }, 1600);
+}
+
+function loadTicket(i) {
+  idx = i; TICKET = TICKETS[i];
+  H = TICKET.l50 ? G50.H : (TICKET.l20 ? G2.H : G.ybot + 110);
+  curBalance = (typeof TICKET.balanceIn === 'number') ? TICKET.balanceIn : (TICKET.balance || 0);
+  fFace.width = W; fFace.height = H; fitStage(H);
+  revealed = false; drawing = false; last = null; tick = 0;
+  drawBtn.disabled = false; drawBtn.textContent = '开 奖';
+  drawBtn.style.animation = ''; drawBtn.style.opacity = '';
+  drawBar.classList.remove('show');
+  resultBox.classList.remove('show');
+  resultBox.innerHTML = '<div class="big" id="rTitle"></div><div class="sub" id="rSub"></div><button id="againBtn">再来一张</button>';
+  document.getElementById('againBtn').addEventListener('click', onAgain);
+  updateProgress();
+  drawFace(false);
+  buildScratch();
+}
+
+async function onAgain(){
+  if (INF && INF.on && TICKETS[0] && TICKETS[0].inf && typeof genTicketJs === 'function'){
+    TICKETS.push(genTicketJs(INF));
+    loadTicket(TICKETS.length - 1);
+    return;
+  }
+
+  if (idx + 1 < TICKETS.length) {
+    const nxt = TICKETS[idx + 1];
+    if (nxt.cost) showToast('购买成功！扣除 ' + nxt.cost + ' P');
+    loadTicket(idx + 1);
+    return;
+  }
+  resultBox.innerHTML =
+    '<div style="font-size:22px;font-weight:700;line-height:1.9;' +
+    'text-shadow:0 3px 16px rgba(0,0,0,.95),0 0 30px rgba(0,0,0,.8)">请返回群聊购买哦～</div>';
+}
+
+sc.addEventListener('mousedown', function (e) { drawing = true; last = null; scratchAt(toCanvas(e)); });
+sc.addEventListener('mousemove', function (e) { if (drawing) scratchAt(toCanvas(e)); });
+window.addEventListener('mouseup', function () { drawing = false; last = null; });
+sc.addEventListener('touchstart', function (e) { e.preventDefault(); drawing = true; last = null; scratchAt(toCanvas(e)); }, { passive: false });
+sc.addEventListener('touchmove', function (e) { e.preventDefault(); if (drawing) scratchAt(toCanvas(e)); }, { passive: false });
+sc.addEventListener('touchend', function (e) { e.preventDefault(); drawing = false; last = null; }, { passive: false });
+
+setInterval(function () { if (!revealed && drawing && ratioCleared() >= 0.55) { revealed = true; drawBar.classList.add('show'); } }, 120);
+
+drawBtn.addEventListener('click', openPrize);
+document.getElementById('againBtn').addEventListener('click', onAgain);
+
+bgImg = new Image();
+bgImg.onload = function () { bgReady = true; drawFace(false); buildScratch(); };
+bgImg.src = BG_SRC;
+if (INF && INF.on && typeof genTicketJs === 'function') TICKETS[0] = genTicketJs(INF);   // 首张也当场 JS 生成
+loadTicket(0);
+if (TICKETS.length > 1 && TICKET.cost) showToast('购买成功！扣除 ' + TICKET.cost + ' P');
+</script>
+</body>
+</html>

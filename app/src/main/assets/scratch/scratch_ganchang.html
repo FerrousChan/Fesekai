@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>赶场！</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body {
+    background:#0d0d0d; display:flex; align-items:center; justify-content:center;
+    min-height:100vh; padding:10px;
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    overflow:hidden; user-select:none;
+  }
+  #stage { position:relative; width:min(98vw, 640px); }
+  #card { position:relative; border-radius:12px; overflow:hidden; box-shadow:0 14px 44px rgba(0,0,0,.75); }
+  canvas { display:block; width:100%; }
+  #scratch { position:absolute; left:0; top:0; cursor:grab; touch-action:none; }
+  #result {
+    position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column;
+    background:rgba(6,6,8,.42); color:#fff; text-align:center; padding:24px;
+  }
+  #result.show { display:flex; animation:pop .38s cubic-bezier(.2,1.4,.4,1); }
+  @keyframes pop { from{opacity:0;transform:scale(.9)} to{opacity:1;transform:scale(1)} }
+  #result .big { font-size:42px; font-weight:800; margin-bottom:8px; text-shadow:0 3px 14px rgba(0,0,0,.9), 0 0 26px rgba(0,0,0,.7); }
+  #result .sub { font-size:14px; margin-bottom:22px; line-height:1.7; color:#f2f2f2; text-shadow:0 2px 10px rgba(0,0,0,.95); }
+  #result button { padding:11px 30px; border:none; border-radius:99px; font-size:15px;
+    background:rgba(255,255,255,.92); color:#111; font-weight:700; box-shadow:0 6px 20px rgba(0,0,0,.5); }
+  #progress { position:absolute; right:6px; top:-30px; font-size:13px; color:#d8d8d8; letter-spacing:1px;
+    text-shadow:0 2px 8px rgba(0,0,0,.9); display:none; white-space:nowrap; }
+  #toast { position:absolute; left:50%; top:8%; transform:translateX(-50%) scale(.9); padding:9px 22px;
+    border-radius:99px; background:rgba(12,12,14,.82); color:#ffd86b; font-size:15px; font-weight:700;
+    letter-spacing:1px; box-shadow:0 6px 22px rgba(0,0,0,.6); opacity:0; transition:opacity .28s, transform .28s;
+    pointer-events:none; white-space:nowrap; z-index:20; }
+  #toast.show { opacity:1; transform:translateX(-50%) scale(1); }
+  #drawBar { position:absolute; left:0; right:0; bottom:5%; display:none; justify-content:center; pointer-events:none; }
+  #drawBar.show { display:flex; animation:pop .4s cubic-bezier(.2,1.4,.4,1); }
+  #drawBtn { pointer-events:auto; padding:14px 54px; border:none; border-radius:99px; font-size:19px;
+    font-weight:800; letter-spacing:3px; color:#2b1112; cursor:pointer;
+    background:linear-gradient(135deg,#ffe9a8,#ffd86b 45%,#f5c04a);
+    box-shadow:0 8px 26px rgba(0,0,0,.55), 0 0 0 3px rgba(255,255,255,.35) inset;
+    animation:pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { transform:scale(1); box-shadow:0 8px 26px rgba(0,0,0,.55); }
+    50% { transform:scale(1.05); box-shadow:0 10px 32px rgba(255,216,107,.55); } }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="progress"></div>
+  <div id="toast"></div>
+  <div id="card">
+    <canvas id="face"></canvas>
+    <canvas id="scratch"></canvas>
+    <div id="drawBar"><button id="drawBtn">开 奖</button></div>
+    <div id="result">
+      <div class="big" id="rTitle"></div>
+      <div class="sub" id="rSub"></div>
+      <button id="againBtn">再来一张</button>
+    </div>
+  </div>
+</div>
+<script>
+/* ===== 票面数据（插件生成时注入；连抽时是多张的数组）===== */
+const TICKETS = __TICKETS_JSON__;
+const INF = __INF_JSON__;
+/*__INF_GEN__*/
+const BG_SRC = "data:image/jpeg;base64,__BG_BASE64__";
+
+const W = 560, H = 650;   // 560 票面 + 90 底部空白（开奖按钮不挡内容）
+
+/* 视口适配：票面按高度缩放（否则桌面端「开奖」按钮会被任务栏/窗口底遮住） */
+const STAGE_MAX = 640;
+let _stageH = 0;
+function fitStage(h){
+  if (h) _stageH = h;
+  try {
+    const st = document.getElementById('stage');
+    const vw = window.innerWidth || document.documentElement.clientWidth || 400;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const availH = Math.max(240, vh - 16);
+    const w = Math.min(vw * 0.98, STAGE_MAX, availH * (W / (_stageH || 1)));
+    st.style.width = Math.floor(w) + 'px';
+  } catch (e) {}
+}
+window.addEventListener('resize', function(){ if (_stageH) fitStage(); });
+
+const POS = [[190,165,50],[372,140,44],[470,250,46],[255,320,54],[410,380,44]];
+const STD = [84,425,48];
+const HIT  = ["#ffccaa","#99ccff","#ffaacc","#99eedd"];
+const BG_COLOR = "#1a1a1a", BG_ALPHA = 90 / 255;
+
+const fFace = document.getElementById('face'), fx = fFace.getContext('2d');
+const sc = document.getElementById('scratch'), sx2 = sc.getContext('2d');
+const drawBar = document.getElementById('drawBar'), drawBtn = document.getElementById('drawBtn');
+const resultBox = document.getElementById('result');
+
+let TICKET = TICKETS[0], idx = 0;
+let revealed = false, drawing = false, last = null, tick = 0, curBalance = 0;
+let bgImg = null, bgReady = false;
+let revealTimers = [];
+
+fFace.width = W; fFace.height = H; fitStage(H);
+
+function clearRevealTimers(){ revealTimers.forEach(clearTimeout); revealTimers = []; }
+function mmtxt(m){ const h = Math.floor(m/60), mi = m%60; return String(h).padStart(2,'0') + ':' + String(mi).padStart(2,'0'); }
+function fmtAmt(n){ n = Math.round(n); return n >= 10000 ? (n/10000) + "W P" : n.toLocaleString() + " P"; }
+function rr(c,x,y,w,h,r){ c.beginPath(); c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r);
+  c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath(); }
+
+function drawBgLayer(c){
+  if (!bgImg || !bgReady) return;
+  const r = Math.max(W / bgImg.width, H / bgImg.height);
+  const sw = W / r, sh = H / r;
+  c.drawImage(bgImg, (bgImg.width - sw)/2, (bgImg.height - sh) * 0.3, sw, sh, 0, 0, W, H);
+}
+
+function drawClock(c, cx, cy, r, tmin, o){
+  if (o.hit) { c.beginPath(); c.arc(cx, cy, r+8, 0, Math.PI*2); c.fillStyle = '#ffffff'; c.fill(); }
+  if (o.std) { c.beginPath(); c.arc(cx, cy, r+4, 0, Math.PI*2); c.lineWidth = 3; c.strokeStyle = '#ffffff'; c.stroke(); }
+  c.beginPath(); c.arc(cx, cy, r, 0, Math.PI*2); c.fillStyle = o.face; c.fill();
+  c.beginPath(); c.arc(cx, cy, r-2.5, 0, Math.PI*2); c.lineWidth = 5; c.strokeStyle = o.ring; c.stroke();
+  for (let k = 0; k < 12; k++){
+    const a = (k*30-90) * Math.PI/180, r1 = r*(k%3 ? 0.84 : 0.78), r2 = r*0.93;
+    c.beginPath(); c.moveTo(cx + Math.cos(a)*r1, cy + Math.sin(a)*r1);
+    c.lineTo(cx + Math.cos(a)*r2, cy + Math.sin(a)*r2);
+    c.lineWidth = (k%3 === 0) ? 2 : 1; c.strokeStyle = o.hand; c.stroke();
+  }
+  const hh = Math.floor(tmin/60) % 12, mi = tmin % 60;
+  const ah = ((hh + mi/60)*30 - 90) * Math.PI/180, am = (mi*6 - 90) * Math.PI/180;
+  c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(ah)*r*0.46, cy + Math.sin(ah)*r*0.46);
+  c.lineWidth = 5; c.strokeStyle = o.hand; c.stroke();
+  c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(am)*r*0.76, cy + Math.sin(am)*r*0.76);
+  c.lineWidth = 3; c.strokeStyle = o.hand; c.stroke();
+  c.beginPath(); c.arc(cx, cy, 4, 0, Math.PI*2); c.fillStyle = o.hand; c.fill();
+}
+
+function drawFace(reveal){
+  fx.fillStyle = BG_COLOR; fx.fillRect(0, 0, W, H);
+  if (bgImg && bgReady) { fx.save(); fx.globalAlpha = BG_ALPHA; drawBgLayer(fx); fx.restore(); }
+  fx.textAlign = 'center'; fx.textBaseline = 'alphabetic';
+  fx.fillStyle = '#f5d08a'; fx.font = 'bold 36px "Microsoft YaHei", sans-serif';
+  fx.fillText(TICKET.title || '赶场！', W/2, 46);
+  fx.fillStyle = '#a88c8c'; fx.font = '14px "Microsoft YaHei", sans-serif';
+  fx.fillText('面值 ' + TICKET.face + '积分 · 最高奖 ' + Number(TICKET.maxPrize).toLocaleString() + ' P', W/2, 80);
+  fx.textAlign = 'right'; fx.fillStyle = '#d9d2c8'; fx.font = '12px "Microsoft YaHei"';
+  fx.fillText((TICKET.code || 'G5') + '-' + String(TICKET.serial).padStart(6,'0'), W - 20, 26);
+
+  fx.textAlign = 'center'; fx.fillStyle = '#a88c8c'; fx.font = 'bold 18px "Microsoft YaHei", sans-serif';
+  fx.fillText('我的时间 · ' + TICKET.cells.length + ' 次中奖机会', W/2, 120);
+
+  TICKET.cells.forEach((cell, i) => {
+    const p = POS[i]; if (!p) return;
+    const cx = p[0], cy = p[1], r = p[2];
+    const hit = reveal && (cell.t < TICKET.entry);
+    const ring = HIT[i % 4];
+    if (hit) drawClock(fx, cx, cy, r, cell.t, {ring: ring, face: ring, hand: '#2b1112', hit: true});
+    else drawClock(fx, cx, cy, r, cell.t, {ring: ring, face: '#1a1c23', hand: '#ffffff'});
+    fx.textAlign = 'center';
+    fx.font = 'bold 18px "Microsoft YaHei"';
+    fx.fillStyle = hit ? '#ffe9a8' : '#ffffff';
+    fx.fillText(mmtxt(cell.t), cx, cy + r + 26);
+    fx.font = '13px "Microsoft YaHei"';
+    fx.fillStyle = hit ? '#f5d08a' : '#e56a6a';
+    fx.fillText(fmtAmt(cell.amt), cx, cy + r + 46);
+  });
+
+  const sx = STD[0], sy = STD[1], sr = STD[2];
+  fx.textAlign = 'center'; fx.font = 'bold 16px "Microsoft YaHei"'; fx.fillStyle = '#a88c8c';
+  fx.fillText('入场时间', sx, sy - sr - 14);
+  drawClock(fx, sx, sy, sr, TICKET.entry, {ring: '#88dd44', face: '#88dd44', hand: '#12401a', std: true});
+  fx.font = 'bold 18px "Microsoft YaHei"'; fx.fillStyle = '#ffffff';
+  fx.fillText(mmtxt(TICKET.entry), sx, sy + sr + 26);
+
+  if (reveal){
+    fx.textAlign = 'center'; fx.font = '20px "Microsoft YaHei"';
+    if (TICKET.total > 0){ fx.fillStyle = '#f5d08a'; fx.fillText('恭喜中奖！获得 ' + TICKET.total.toLocaleString() + ' 积分', W/2, 504); }
+    else { fx.fillStyle = '#a88c8c'; fx.fillText('很遗憾，未中奖', W/2, 504); }
+  }
+  fx.textAlign = 'center'; fx.font = '13px "Microsoft YaHei"'; fx.fillStyle = '#0a1a0a';
+  fx.fillText('我的时间早于「入场时间」→ 得该格积分，兼中兼得', W/2, 536);
+}
+
+function buildScratch(){
+  clearRevealTimers();
+  sc.style.display = 'block'; sc.style.transition = 'none'; sc.style.opacity = '1';
+  sc.width = W; sc.height = H;
+  const c = sx2;
+  c.clearRect(0, 0, W, H);
+  c.save();
+  rr(c, 8, 92, W - 16, 432, 16); c.clip();
+  c.fillStyle = BG_COLOR; c.fillRect(0, 0, W, H);
+  c.globalAlpha = BG_ALPHA; if (bgReady) drawBgLayer(c); c.globalAlpha = 1;
+  c.restore();
+  // 涂层上的字与刮开后的 drawFace 同字同位
+  c.textAlign = 'center'; c.fillStyle = '#a88c8c'; c.font = 'bold 18px "Microsoft YaHei", sans-serif';
+  c.fillText('我的时间 · ' + TICKET.cells.length + ' 次中奖机会', W/2, 120);
+  const sx = STD[0], sy = STD[1], sr = STD[2];
+  c.font = 'bold 16px "Microsoft YaHei"'; c.fillStyle = '#a88c8c';
+  c.fillText('入场时间', sx, sy - sr - 14);
+  c.font = '12px "Microsoft YaHei"'; c.fillStyle = '#8a7a72';
+  c.fillText('刮开涂层查看时间', W/2, 504);
+}
+
+/* ===== 刮开交互 ===== */
+function toCanvas(e){
+  const r = sc.getBoundingClientRect();
+  const t = e.touches ? e.touches[0] : e;
+  return { x: (t.clientX - r.left) * (W / r.width), y: (t.clientY - r.top) * (H / r.height) };
+}
+function scratchAt(p){
+  const c = sx2;
+  c.save();
+  c.globalCompositeOperation = 'destination-out';
+  c.lineWidth = 48; c.lineCap = 'round'; c.lineJoin = 'round';
+  if (last) { c.beginPath(); c.moveTo(last.x, last.y); c.lineTo(p.x, p.y); c.stroke(); }
+  else { c.beginPath(); c.arc(p.x, p.y, 24, 0, Math.PI * 2); c.fill(); }
+  c.restore();
+  last = p;
+}
+function ratioCleared(){
+  const d = sx2.getImageData(0, 0, W, H).data;
+  let cl = 0, tot = 0;
+  for (let i = 3; i < d.length; i += 4 * 23){ tot++; if (d[i] < 120) cl++; }
+  return tot ? cl / tot : 0;
+}
+function reveal(){
+  if (revealed) return;
+  revealed = true;
+  drawBar.classList.add('show');
+}
+
+function openPrize(){
+  if (drawBtn.disabled) return;
+  drawBtn.disabled = true; drawBtn.textContent = '开 奖 中 …';
+  drawBtn.style.animation = 'none'; drawBtn.style.opacity = '.85';
+  setTimeout(() => {
+    drawBar.classList.remove('show');
+    clearRevealTimers();
+    sc.style.transition = 'opacity .4s'; sc.style.opacity = '0';
+    revealTimers.push(setTimeout(() => { sc.style.display = 'none'; }, 420));
+    revealTimers.push(setTimeout(() => { drawFace(true); }, 120));
+    const bal = (typeof TICKET.balance === 'number' && TICKET.balance > 0)
+      ? '<br><span style="opacity:.8;font-size:13px">余额：' + Number(TICKET.balance).toLocaleString() + ' P</span>' : '';
+    const t1 = document.getElementById('rTitle'), t2 = document.getElementById('rSub');
+    if (TICKET.total > 0){
+      t1.textContent = '+' + fmtAmt(TICKET.total);
+      t1.style.color = '#ffd86b';
+      t2.innerHTML = '恭喜中奖！<br>提前入场成功！～' + bal;
+    } else {
+      t1.textContent = '未中奖';
+      t1.style.color = '#e0e0e0';
+      t2.innerHTML = '错过了入场时间……下次赶早！' + bal;
+    }
+    resultBox.classList.add('show');
+    if (typeof TICKET.balance === 'number') { curBalance = TICKET.balance; updateProgress(); }
+  }, 1000);
+}
+
+function updateProgress(){
+  const p = document.getElementById('progress');
+  if (!p) return;
+  p.textContent = (TICKETS.length > 1 ? ('第 ' + (idx+1) + ' / ' + TICKETS.length + ' 张 · ') : '') +
+                  ('余额 ' + Number(curBalance).toLocaleString() + ' P');
+  p.style.display = 'block';
+}
+let toastTimer = null;
+function showToast(text){
+  const el = document.getElementById('toast'); if (!el) return;
+  el.textContent = text; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 1600);
+}
+
+function loadTicket(i){
+  idx = i; TICKET = TICKETS[i];
+  curBalance = (typeof TICKET.balanceIn === 'number') ? TICKET.balanceIn : (TICKET.balance || 0);
+  revealed = false; drawing = false; last = null; tick = 0;
+  drawBtn.disabled = false; drawBtn.textContent = '开 奖';
+  drawBtn.style.animation = ''; drawBtn.style.opacity = '';
+  drawBar.classList.remove('show');
+  resultBox.classList.remove('show');
+  resultBox.innerHTML = '<div class="big" id="rTitle"></div><div class="sub" id="rSub"></div>' +
+                        '<button id="againBtn">再来一张</button>';
+  document.getElementById('againBtn').addEventListener('click', onAgain);
+  updateProgress();
+  drawFace(false);
+  buildScratch();
+}
+
+async function onAgain(){
+  if (INF && INF.on && TICKETS[0] && TICKETS[0].inf && typeof genTicketJs === 'function'){
+    TICKETS.push(genTicketJs(INF));
+    loadTicket(TICKETS.length - 1);
+    return;
+  }
+
+  if (idx + 1 < TICKETS.length){
+    const nxt = TICKETS[idx + 1];
+    if (nxt.cost) showToast('购买成功！扣除 ' + nxt.cost + ' P');
+    loadTicket(idx + 1);
+    return;
+  }
+  resultBox.innerHTML =
+    '<div style="font-size:22px;font-weight:700;line-height:1.9;' +
+    'text-shadow:0 3px 16px rgba(0,0,0,.95),0 0 30px rgba(0,0,0,.8)">请返回群聊购买哦～</div>';
+}
+
+sc.addEventListener('mousedown', e => { drawing = true; last = null; scratchAt(toCanvas(e)); });
+sc.addEventListener('mousemove', e => { if (drawing) scratchAt(toCanvas(e)); });
+window.addEventListener('mouseup', () => { drawing = false; last = null; });
+sc.addEventListener('touchstart', e => { e.preventDefault(); drawing = true; last = null; scratchAt(toCanvas(e)); }, { passive: false });
+sc.addEventListener('touchmove', e => { e.preventDefault(); if (drawing) scratchAt(toCanvas(e)); }, { passive: false });
+sc.addEventListener('touchend', e => { e.preventDefault(); drawing = false; last = null; }, { passive: false });
+
+setInterval(() => {
+  if (revealed || !drawing) return;
+  if (++tick % 3) return;
+  if (ratioCleared() >= 0.50) reveal();
+}, 100);
+
+drawBtn.addEventListener('click', openPrize);
+document.getElementById('againBtn').addEventListener('click', onAgain);
+
+bgImg = new Image();
+bgImg.onload = () => { bgReady = true; drawFace(false); buildScratch(); };
+bgImg.src = BG_SRC;
+if (INF && INF.on && typeof genTicketJs === 'function') TICKETS[0] = genTicketJs(INF);   // 首张也当场 JS 生成
+loadTicket(0);
+if (TICKETS.length > 1 && TICKET.cost) showToast('购买成功！扣除 ' + TICKET.cost + ' P');
+</script>
+</body>
+</html>

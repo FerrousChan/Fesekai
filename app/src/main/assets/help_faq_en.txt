@@ -1,0 +1,39 @@
+【Fesekai Help FAQ】
+
+Q1. What is this?
+An app that provides more precise Project SEKAI query services (data from public APIs).
+
+Q2. How often is data updated?
+Every 5 minutes by default; 5/10-minute intervals align to clock 5/10-minute marks.
+You can change it to 1 minute in Settings → Fetch interval (more battery). Opening the app fetches immediately.
+
+Q3. What do the numbers on the border page mean?
+Score        = current score at that rank
+Speed (15min×4) = gain in last 15 minutes × 4 (shows — if less than 15 min of data)
+1h gain      = gain in the last hour
+Daily speed (1h×24) = last-hour gain × 24
+Prediction   = projected final score at current pace
+
+Q4. How to read the chart?
+One finger: slide to see values · Two fingers: zoom/pan · Double-tap: toggle time axis
+
+Q5. Why does background fetching sometimes stop?
+Android power saving may freeze background apps after the screen turns off (especially Huawei/HONOR).
+· Suggestion: enable "No auto fetch" in Settings → fetch only while the app is open
+· Android 14+ requires the "Alarms & reminders" permission (USE_EXACT_ALARM is declared; usually auto-granted)
+· You can try: ignore battery optimization / allow auto-start
+
+Q6. Where does data come from?
+Borders rk.exmeaning.com / jp-en history api.sekai.best / event info pjsk.moe (public APIs).
+The cn data source may stop updating sometimes — that's not an app problem.
+
+Q7. How to move PC/group data to the phone?
+Send /getjpcache (or /getcncache, /getencache) in the group → the bot sends cache_xx.json →
+download it → Settings → Import cache → pick the file (overwrites the local cache).
+
+Q8. Where is data stored? What happens on uninstall?
+App-private directory files/pjsk/cache_xx.json; uninstalling deletes it
+(a basic cache is bundled on first install).
+
+Q9. Cannot install / crashes?
+Requires Android 7.0+ and arm64. Known issue: Android 10 vivo Y52s crashes on launch.

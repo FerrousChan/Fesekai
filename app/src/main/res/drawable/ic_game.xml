@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M 5.00,8.00 L 19.00,8.00 L 21.00,12.00 L 19.00,17.00 L 15.00,17.00 L 13.00,14.00 L 11.00,14.00 L 9.00,17.00 L 5.00,17.00 L 3.00,12.00 L 5.00,8.00 M 6.50,12.50 L 9.50,12.50 M 8.00,11.00 L 8.00,14.00 M 16.90,11.50 L 16.64,12.14 L 16.00,12.40 L 15.36,12.14 L 15.10,11.50 L 15.36,10.86 L 16.00,10.60 L 16.64,10.86 L 16.90,11.50 M 19.20,13.50 L 18.94,14.14 L 18.30,14.40 L 17.66,14.14 L 17.40,13.50 L 17.66,12.86 L 18.30,12.60 L 18.94,12.86 L 19.20,13.50" android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF" android:strokeWidth="1.7"
+        android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

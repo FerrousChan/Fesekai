@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>刮刮乐</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body {
+    background:#0d0d0d;
+    display:flex; align-items:center; justify-content:center;
+    min-height:100vh; padding:10px;
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    overflow:hidden; user-select:none;
+  }
+  #stage { position:relative; width:min(98vw, 500px); }
+  #card { position:relative; border-radius:12px; overflow:hidden;
+          box-shadow:0 14px 44px rgba(0,0,0,.75); }
+  canvas { display:block; width:100%; }
+  /* 涂层画布叠在票面上，只覆盖「我的号码」区域 */
+  #scratch { position:absolute; left:0; top:0; cursor:grab; touch-action:none; }
+  #result {
+    position:absolute; inset:0; display:none;
+    align-items:center; justify-content:center; flex-direction:column;
+    background:rgba(6,6,8,.42);
+    color:#fff; text-align:center; padding:24px;
+  }
+  #result.show { display:flex; animation:pop .38s cubic-bezier(.2,1.4,.4,1); }
+  @keyframes pop { from{opacity:0;transform:scale(.9)} to{opacity:1;transform:scale(1)} }
+  #result .big {
+    font-size:42px; font-weight:800; margin-bottom:8px;
+    text-shadow:0 3px 14px rgba(0,0,0,.9), 0 0 26px rgba(0,0,0,.7);
+  }
+  #result .sub {
+    font-size:14px; margin-bottom:22px; line-height:1.7;
+    color:#f2f2f2;
+    text-shadow:0 2px 10px rgba(0,0,0,.95);
+  }
+  #result button {
+    padding:11px 30px; border:none; border-radius:99px; font-size:15px;
+    background:rgba(255,255,255,.92); color:#111; font-weight:700;
+    box-shadow:0 6px 20px rgba(0,0,0,.5);
+  }
+
+  /* 右上角连抽进度 + 当前余额 */
+  #progress {
+    position:absolute; right:6px; top:-30px;
+    font-size:13px; color:#d8d8d8; letter-spacing:1px;
+    text-shadow:0 2px 8px rgba(0,0,0,.9);
+    display:none; white-space:nowrap;
+  }
+
+  /* 切张时的浮动提示 */
+  #toast {
+    position:absolute; left:50%; top:8%;
+    transform:translateX(-50%) scale(.9);
+    padding:9px 22px; border-radius:99px;
+    background:rgba(12,12,14,.82);
+    color:#ffd86b; font-size:15px; font-weight:700; letter-spacing:1px;
+    box-shadow:0 6px 22px rgba(0,0,0,.6);
+    opacity:0; transition:opacity .28s, transform .28s;
+    pointer-events:none; white-space:nowrap; z-index:20;
+  }
+  #toast.show { opacity:1; transform:translateX(-50%) scale(1); }
+
+  /* 刮到 95% 后浮现的「开奖」按钮 */
+  #drawBar {
+    position:absolute; left:0; right:0; bottom:5%;
+    display:none; justify-content:center; pointer-events:none;
+  }
+  #drawBar.show { display:flex; animation:pop .4s cubic-bezier(.2,1.4,.4,1); }
+  #drawBtn {
+    pointer-events:auto;
+    padding:14px 54px; border:none; border-radius:99px;
+    font-size:19px; font-weight:800; letter-spacing:3px;
+    color:#2b1112; cursor:pointer;
+    background:linear-gradient(135deg,#ffe9a8,#ffd86b 45%,#f5c04a);
+    box-shadow:0 8px 26px rgba(0,0,0,.55), 0 0 0 3px rgba(255,255,255,.35) inset;
+    animation:pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%,100% { transform:scale(1);    box-shadow:0 8px 26px rgba(0,0,0,.55); }
+    50%     { transform:scale(1.05); box-shadow:0 10px 32px rgba(255,216,107,.55); }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="progress"></div>
+  <div id="toast"></div>
+  <div id="card">
+    <canvas id="face"></canvas>
+    <canvas id="scratch"></canvas>
+  
+      <div id="drawBar">
+      <button id="drawBtn">开 奖</button>
+    </div>
+    <div id="result">
+      <div class="big" id="rTitle"></div>
+      <div class="sub" id="rSub"></div>
+      <button id="againBtn">再来一张</button>
+    </div>
+  </div>
+</div>
+<script>
+/* ===== 票面数据（插件生成时注入；连抽时是多张的数组）===== */
+const TICKETS = __TICKETS_JSON__;
+const INF = __INF_JSON__;
+/*__INF_GEN__*/
+const BG_SRC = "data:image/jpeg;base64,__BG_BASE64__";
+
+let idx = 0;                       // 当前第几张（0 起）
+let TICKET = TICKETS[0];           // 当前票引用
+
+/* ===== 与图片版完全一致的布局参数 ===== */
+const W = 500;
+
+/* 视口适配：票面按高度缩放（否则桌面端「开奖」按钮会被任务栏/窗口底遮住） */
+const STAGE_MAX = 500;
+let _stageH = 0;
+function fitStage(h){
+  if (h) _stageH = h;
+  try {
+    const st = document.getElementById('stage');
+    const vw = window.innerWidth || document.documentElement.clientWidth || 400;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const availH = Math.max(240, vh - 16);
+    const w = Math.min(vw * 0.98, STAGE_MAX, availH * (W / (_stageH || 1)));
+    st.style.width = Math.floor(w) + 'px';
+  } catch (e) {}
+}
+window.addEventListener('resize', function(){ if (_stageH) fitStage(); });
+
+const COLS = TICKET.cols, ROWS = TICKET.rows;
+const G_MARGIN = 40;
+const G_GAP = COLS <= 3 ? 10 : 8;
+const G_BOX_W = Math.floor((W - G_MARGIN * 2 - (COLS - 1) * G_GAP) / COLS);
+const G_BOX_H = ROWS <= 5 ? 62 : 54;
+const H = 280 + ROWS * (G_BOX_H + G_GAP) + 120;
+
+const START_Y = 280;
+const GRID_X = G_MARGIN;
+const GRID_Y = START_Y;
+const GRID_W = W - G_MARGIN * 2;
+const GRID_H = ROWS * (G_BOX_H + G_GAP) - G_GAP;
+
+const HIT_COLORS = ["#ffccaa", "#99ccff", "#ffaacc", "#99eedd"];
+const CELL_FILL = "#1a1c23";
+const BG_COLOR = "#1a1a1a";
+const BG_ALPHA = 90 / 255;
+const BG_ANCHOR = 0.3;
+
+const fFace = document.getElementById('face');
+const fx = fFace.getContext('2d');
+fFace.width = W; fFace.height = H; fitStage(H);
+
+function rr(c, x, y, w, h, r) {
+  c.beginPath(); c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+
+function fmtAmt(n) {
+  n = Math.round(n);
+  if (n >= 10000) {
+    const w = n / 10000;
+    return (Number.isInteger(w) ? w : Math.round(w * 10) / 10) + "W P";
+  }
+  return n.toLocaleString() + " P";
+}
+
+/* ===== 背景图：等比裁切 + alpha，与 Python 版一致 ===== */
+let bgImg = null, bgReady = false;
+
+/* 开奖动画的定时器：切张时要全部取消，否则会把新票误隐藏/误点亮 */
+let revealTimers = [];
+function clearRevealTimers() {
+  revealTimers.forEach(clearTimeout);
+  revealTimers = [];
+}
+/* 把背景图按 cover 方式铺满画布。
+   drawImage 前 4 个参数是「源图坐标」，必须落在图片边界内，
+   否则超出部分不会绘制（100P 那种 H 远大于原图高度时就会露底）。 */
+function drawBgLayer(ctx) {
+  if (!bgImg || !bgReady) return;
+  const r = Math.max(W / bgImg.width, H / bgImg.height);
+  const sw = W / r;                          // 需要从原图裁出的宽
+  const sh = H / r;                          // 需要从原图裁出的高
+  const sx = (bgImg.width - sw) / 2;         // 水平居中
+  const sy = (bgImg.height - sh) * BG_ANCHOR;
+  ctx.drawImage(bgImg, sx, sy, sw, sh, 0, 0, W, H);
+}
+
+function drawBackground() {
+  /* 背景图只需加载一次；连抽切张时直接重画，避免重复解码 base64 */
+  if (bgImg && bgReady) {
+    redrawAll();
+    return;
+  }
+  fx.fillStyle = BG_COLOR;
+  fx.fillRect(0, 0, W, H);
+  const img = new Image();
+  img.onload = () => {
+    bgImg = img;
+    bgReady = true;
+    redrawAll();
+  };
+  img.src = BG_SRC;
+}
+
+function redrawAll() {
+  fx.fillStyle = BG_COLOR;
+  fx.fillRect(0, 0, W, H);
+  if (bgImg && bgReady) {
+    fx.save();
+    fx.globalAlpha = BG_ALPHA;
+    drawBgLayer(fx);
+    fx.restore();
+  }
+  drawFace(false);
+  buildScratch();
+}
+
+/* 开奖时重绘票面：命中格点亮为彩色 */
+function highlightHits() {
+  fx.fillStyle = BG_COLOR;
+  fx.fillRect(0, 0, W, H);
+  if (bgImg && bgReady) {
+    fx.save();
+    fx.globalAlpha = BG_ALPHA;
+    drawBgLayer(fx);
+    fx.restore();
+  }
+  drawFace(true);
+}
+
+/* ===== 票面 ===== */
+const TITLE_FONT = '"DengXian", "Microsoft YaHei", sans-serif';
+
+function drawFace(revealHits) {
+  const winSet = new Set(TICKET.winNumbers);
+
+  /* 标题（英文渐变 + 中文金色） */
+  const m = TICKET.title.match(/^([\x00-\x7F]+)(.*)$/);
+  const en = m ? m[1] : "", cn = m ? m[2] : TICKET.title;
+  let enSize = 38;
+  fx.textBaseline = 'middle';
+  fx.font = `bold ${enSize}px ${TITLE_FONT}`;
+  let wEn = en ? fx.measureText(en).width : 0;
+  fx.font = `bold 36px "Microsoft YaHei", sans-serif`;
+  let wCn = cn ? fx.measureText(cn).width : 0;
+  while (wEn + wCn > W - 80 && enSize > 22) {
+    enSize -= 2;
+    fx.font = `bold ${enSize}px ${TITLE_FONT}`;
+    wEn = en ? fx.measureText(en).width : 0;
+    fx.font = `bold ${enSize - 2}px "Microsoft YaHei", sans-serif`;
+    wCn = cn ? fx.measureText(cn).width : 0;
+  }
+  const xTitle = (W - (wEn + wCn)) / 2;
+
+  if (en) {
+    fx.font = `bold ${enSize}px ${TITLE_FONT}`;
+    const g = fx.createLinearGradient(xTitle, 0, xTitle + wEn, 0);
+    g.addColorStop(0, HIT_COLORS[0]); g.addColorStop(0.35, HIT_COLORS[1]);
+    g.addColorStop(0.7, HIT_COLORS[2]); g.addColorStop(1, HIT_COLORS[3]);
+    fx.fillStyle = g;
+    fx.textAlign = 'left';
+    fx.fillText(en, xTitle, 40);
+  }
+  if (cn) {
+    fx.font = `bold ${enSize - 2}px "Microsoft YaHei", sans-serif`;
+    fx.fillStyle = "#f5d08a";
+    fx.textAlign = 'left';
+    fx.fillText(cn, xTitle + wEn, 40);
+  }
+
+  /* 面值行 */
+  fx.textAlign = 'center';
+  fx.font = '17px "Microsoft YaHei", sans-serif';
+  fx.fillStyle = "#a88c8c";
+  fx.fillText(`面值 ${TICKET.face}积分 · 最高奖 ${TICKET.maxPrize.toLocaleString()} P`, W / 2, 80);
+
+  /* 中奖号码区：不填底色，直接透出背景图（与「我的号码」一致） */
+  fx.font = '18px "Microsoft YaHei", sans-serif';
+  fx.fillStyle = "#a88c8c";
+  fx.shadowColor = 'rgba(0,0,0,.55)';
+  fx.shadowBlur = 6;
+  fx.fillText("中奖号码", W / 2, 134);
+  fx.shadowBlur = 0;
+  fx.shadowColor = 'transparent';
+
+  const wn = TICKET.winNumbers;
+  const cw = 90, cg = 12, ch = 48;
+  const totalW = wn.length * cw + (wn.length - 1) * cg;
+  const sx = Math.floor((W - totalW) / 2);
+  wn.forEach((n, i) => {
+    const x1 = sx + i * (cw + cg), y1 = 156, x2 = x1 + cw, y2 = y1 + ch;
+    const color = HIT_COLORS[i % HIT_COLORS.length];
+    fx.fillStyle = color;
+    rr(fx, x1, y1, cw, ch, 8); fx.fill();
+    fx.fillStyle = "#2b1112";
+    fx.font = 'bold 26px "Microsoft YaHei", sans-serif';
+    fx.textAlign = 'center'; fx.textBaseline = 'middle';
+    fx.fillText(String(n).padStart(2, '0'), x1 + cw / 2, y1 + ch / 2);
+    fx.textBaseline = 'middle';
+  });
+
+  /* 我的号码：标签带「N 次中奖机会」 */
+  fx.textAlign = 'center';
+  fx.font = '18px "Microsoft YaHei", sans-serif';
+  fx.fillStyle = "#a88c8c";
+  fx.shadowColor = 'rgba(0,0,0,.55)';
+  fx.shadowBlur = 6;
+  fx.fillText(`我的号码 · ${TICKET.cells.length} 次中奖机会`, W / 2, 250);
+  fx.shadowBlur = 0;
+  fx.shadowColor = 'transparent';
+
+  const twoLine = COLS >= 5;
+  const fNum = twoLine ? 20 : (COLS <= 3 ? 24 : 19);
+  const fAmt = twoLine ? 13 : (COLS <= 3 ? 18 : 12);
+  const padX = G_BOX_W >= 120 ? 18 : 9;
+
+  TICKET.cells.forEach((item, i) => {
+    const row = Math.floor(i / COLS), col = i % COLS;
+    const x1 = G_MARGIN + col * (G_BOX_W + G_GAP);
+    const y1 = START_Y + row * (G_BOX_H + G_GAP);
+    const x2 = x1 + G_BOX_W, y2 = y1 + G_BOX_H;
+    const mx = x1 + G_BOX_W / 2, my = y1 + G_BOX_H / 2;
+    const amtTxt = fmtAmt(item.amt);
+    /* 只有「已开奖」时才点亮命中格；刮开阶段一律深色，避免只刮几格就猜出结果 */
+    const isHit = revealHits && winSet.has(item.n);
+
+    if (isHit) {
+      const idx = wn.indexOf(item.n) % HIT_COLORS.length;
+      fx.fillStyle = HIT_COLORS[idx];
+      rr(fx, x1, y1, G_BOX_W, G_BOX_H, 8); fx.fill();
+    } else {
+      fx.fillStyle = CELL_FILL;
+      rr(fx, x1, y1, G_BOX_W, G_BOX_H, 8); fx.fill();
+    }
+
+    fx.textBaseline = 'middle';
+    const numColor = isHit ? "#2b1112" : "#ffffff";
+    const amtColor = isHit ? "#8a1f1f" : "#e56a6a";
+    const SP = item.sp || null;   // 'clover' / 'mmj' / null
+
+    if (SP === 'clover') {
+      const fe = Math.round(G_BOX_H * 0.42);
+      fx.fillStyle = "#88dd44";
+      fx.font = `${fe}px "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
+      if (twoLine) {
+        fx.textAlign = 'center';
+        fx.fillText("🍀", mx, y1 + G_BOX_H * 0.34);
+        fx.fillStyle = amtColor;
+        fx.font = `bold ${fAmt}px "Microsoft YaHei", sans-serif`;
+        fx.fillText(amtTxt, mx, y1 + G_BOX_H * 0.76);
+      } else {
+        fx.textAlign = 'left';
+        fx.fillText("🍀", x1 + padX, my);
+        fx.fillStyle = amtColor;
+        fx.textAlign = 'right';
+        fx.font = `bold ${fAmt}px "Microsoft YaHei", sans-serif`;
+        fx.fillText(amtTxt, x2 - padX, my);
+      }
+    } else if (SP === 'mmj') {
+      const fm = Math.round(twoLine ? 17 : 20);
+      fx.fillStyle = "#88dd44";
+      fx.font = `bold ${fm}px "Microsoft YaHei", sans-serif`;
+      if (twoLine) {
+        fx.textAlign = 'center';
+        fx.fillText("MMJ!", mx, y1 + G_BOX_H * 0.34);
+        fx.fillStyle = amtColor;
+        fx.font = `bold ${fAmt}px "Microsoft YaHei", sans-serif`;
+        fx.fillText(amtTxt, mx, y1 + G_BOX_H * 0.76);
+      } else {
+        fx.textAlign = 'left';
+        fx.fillText("MMJ!", x1 + padX, my);
+        fx.fillStyle = amtColor;
+        fx.textAlign = 'right';
+        fx.font = `bold ${fAmt}px "Microsoft YaHei", sans-serif`;
+        fx.fillText(amtTxt, x2 - padX, my);
+      }
+    } else if (twoLine) {
+      fx.textAlign = 'center';
+      fx.font = `bold ${fNum}px "Microsoft YaHei", sans-serif`;
+      fx.fillStyle = numColor;
+      fx.fillText(String(item.n).padStart(2, '0'), mx, y1 + G_BOX_H * 0.32);
+      fx.fillStyle = amtColor;
+      fx.font = `bold ${fAmt}px "Microsoft YaHei", sans-serif`;
+      fx.fillText(amtTxt, mx, y1 + G_BOX_H * 0.74);
+    } else {
+      fx.textAlign = 'left';
+      fx.font = `bold ${fNum}px "Microsoft YaHei", sans-serif`;
+      fx.fillStyle = numColor;
+      fx.fillText(String(item.n).padStart(2, '0'), x1 + padX, my);
+      fx.fillStyle = amtColor;
+      fx.textAlign = 'right';
+      fx.font = `bold ${fAmt}px "Microsoft YaHei", sans-serif`;
+      fx.fillText(amtTxt, x2 - padX, my);
+    }
+  });
+
+  /* 底部说明（始终可见，不被涂层覆盖） */
+  const ry = START_Y + ROWS * (G_BOX_H + G_GAP) + 26;
+  fx.textAlign = 'center';
+  fx.fillStyle = "#a88c8c";
+  fx.font = '18px "Microsoft YaHei", sans-serif';
+  fx.fillText("刮完点击「开奖」查看结果", W / 2, ry);
+  fx.fillStyle = "#0a1a0a";
+  fx.font = '14px "Microsoft YaHei", sans-serif';
+  fx.fillText("玩法：号码相同即中该格积分，兼中兼得。", W / 2, ry + 40);
+  fx.fillText("🍀 = 该格积分 ×5；MMJ! = 全部格子积分之和。", W / 2, ry + 60);
+
+  /* 票号：顶部右侧，与图片版同一格式 */
+  if (TICKET.serial) {
+    fx.textAlign = 'right';
+    fx.font = '13px "Microsoft YaHei", sans-serif';
+    fx.fillStyle = "#d9d2c8";
+    fx.fillText(`${TICKET.code || ('J' + String(TICKET.face))}-${String(TICKET.serial).padStart(6, '0')}`,
+                W - 22, 24);
+  }
+}
+
+/* ===== 涂层：只覆盖「我的号码」格子区 ===== */
+const sc = document.getElementById('scratch');
+let sx2 = null;   // 涂层画布 context
+
+/* ===== 涂层区域：中奖号码格 + 我的号码格（标签与标题都露出） ===== */
+const REGIONS = [
+  { x: 30,        y: 148,          w: W - 60,        h: 214 - 148 },   // 中奖号码格子行
+  { x: GRID_X - 6, y: GRID_Y - 6,  w: GRID_W + 12,   h: GRID_H + 12 }, // 我的号码格子区
+];
+
+function buildScratch() {
+  /* 连抽切张：取消上一张遗留的开奖定时器，并恢复被隐藏的涂层 */
+  clearRevealTimers();
+  sc.style.display = 'block';
+  sc.style.transition = 'none';
+  sc.style.opacity = '1';
+
+  sc.width = W; sc.height = H;
+  sc.style.width = '100%';
+  sc.style.height = 'auto';
+  const c = sc.getContext('2d');
+  sx2 = c;
+  c.clearRect(0, 0, W, H);
+
+  REGIONS.forEach((r) => {
+    const { x: cx, y: cy, w: cw, h: chh } = r;
+    c.save();
+    c.beginPath();
+    c.rect(cx, cy, cw, chh);
+    c.clip();
+
+    /* 涂层 = 与票面背景完全同款：不透明底色 + 半透明背景图，亮度压到和周围一致 */
+    c.fillStyle = BG_COLOR;              // #1a1a1a 打底，保证不透光
+    c.fillRect(cx, cy, cw, chh);
+    c.globalAlpha = BG_ALPHA;            // 90/255，与票面背景同一参数
+    drawBgLayer(c);
+    c.globalAlpha = 1;
+    c.restore();
+  });
+
+}
+
+/* ===== 刮开交互 ===== */
+let drawing = false, last = null, lastRegion = -1, revealed = false, tick = 0;
+
+function toCanvas(e) {
+  const r = sc.getBoundingClientRect();
+  const t = e.touches ? e.touches[0] : e;
+  return {
+    x: (t.clientX - r.left) * (W / r.width),
+    y: (t.clientY - r.top) * (H / r.height)
+  };
+}
+
+function regionOf(p) {
+  for (let i = 0; i < REGIONS.length; i++) {
+    const r = REGIONS[i];
+    if (p.x >= r.x - 22 && p.x <= r.x + r.w + 22 &&
+        p.y >= r.y - 22 && p.y <= r.y + r.h + 22) return i;
+  }
+  return -1;
+}
+
+function scratchAt(p) {
+  const ri = regionOf(p);
+  if (ri < 0) { last = null; lastRegion = -1; return; }
+  if (ri !== lastRegion) last = null;      // 跨区域时断开，避免连线
+
+  const c = sx2;
+  const r = REGIONS[ri];
+  c.save();
+  rr(c, r.x, r.y, r.w, r.h, 10);
+  c.clip();
+  c.globalCompositeOperation = 'destination-out';
+  c.lineWidth = 48;
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  if (last) {
+    c.beginPath(); c.moveTo(last.x, last.y); c.lineTo(p.x, p.y); c.stroke();
+  } else {
+    c.beginPath(); c.arc(p.x, p.y, 24, 0, Math.PI * 2); c.fill();
+  }
+  c.restore();
+
+  last = p;
+  lastRegion = ri;
+}
+
+function ratioCleared() {
+  const c = sx2;
+  let cl = 0, tot = 0;
+  for (const r of REGIONS) {
+    const d = c.getImageData(r.x, r.y, r.w, r.h).data;
+    for (let i = 3; i < d.length; i += 4 * 23) {
+      tot++;
+      if (d[i] < 120) cl++;
+    }
+  }
+  return tot ? cl / tot : 0;
+}
+
+function reveal() {
+  if (revealed) return;
+  revealed = true;
+
+  /* 只浮出「开奖」按钮，剩余涂层保留，玩家可以继续刮 */
+  document.getElementById('drawBar').classList.add('show');
+}
+
+function openPrize() {
+  const bar = document.getElementById('drawBar');
+  const btn = document.getElementById('drawBtn');
+  if (btn.disabled) return;
+
+  /* 按钮先变成「开奖中…」，停留 1 秒再弹出结果，留出看票的时间 */
+  btn.disabled = true;
+  btn.textContent = '开 奖 中 …';
+  btn.style.animation = 'none';
+  btn.style.opacity = '.85';
+
+  setTimeout(() => {
+    bar.classList.remove('show');
+
+    /* 开奖瞬间：涂层消失 → 票面重绘（命中格点亮）→ 弹出结果层 */
+    clearRevealTimers();
+    sc.style.transition = 'opacity .4s';
+    sc.style.opacity = '0';
+    revealTimers.push(setTimeout(() => { sc.style.display = 'none'; }, 420));
+    revealTimers.push(setTimeout(highlightHits, 120));   // 涂层淡出时同步点亮
+
+    const box = document.getElementById('result');
+    const t1 = document.getElementById('rTitle');
+    const t2 = document.getElementById('rSub');
+    const bal = (typeof TICKET.balance === 'number' && TICKET.balance > 0)
+                ? `<br><span style="opacity:.8;font-size:13px">余额：${TICKET.balance.toLocaleString()} P</span>`
+                : '';
+
+    if (TICKET.total > 0) {
+      t1.textContent = '+' + fmtAmt(TICKET.total);
+      t1.style.color = '#ffd86b';
+      t2.innerHTML = '恭喜中奖！<br>命中 ' + TICKET.hitCount + ' 个号码' + bal;
+    } else {
+      t1.textContent = '未中奖';
+      t1.style.color = '#e0e0e0';
+      t2.innerHTML = '再接再厉～' + bal;
+    }
+    box.classList.add('show');
+
+    /* 开奖后余额刷新为「本张结算后」 */
+    if (typeof TICKET.balance === 'number') {
+      curBalance = TICKET.balance;
+      updateProgress();
+    }
+  }, 1000);
+}
+
+/* 切到第 i 张：重置状态并重绘 */
+function loadTicket(i) {
+  idx = i;
+  TICKET = TICKETS[i];
+  if (INF && INF.on && typeof genTicketJs === 'function') { TICKETS[0] = genTicketJs(INF); TICKET = TICKETS[0]; }   // 首张也当场 JS 生成
+curBalance = (typeof TICKET.balanceIn === 'number') ? TICKET.balanceIn
+                                                      : (TICKET.balance || 0);
+
+  /* 状态复位 */
+  revealed = false;
+  drawing = false;
+  last = null;
+  lastRegion = -1;
+  tick = 0;
+
+  /* 按钮复位 */
+  const btn = document.getElementById('drawBtn');
+  btn.disabled = false;
+  btn.textContent = '开 奖';
+  btn.style.animation = '';
+  btn.style.opacity = '';
+  document.getElementById('drawBar').classList.remove('show');
+
+  /* 结果层收起 */
+  const box = document.getElementById('result');
+  box.classList.remove('show');
+  box.innerHTML =
+    '<div class="big" id="rTitle"></div>' +
+    '<div class="sub" id="rSub"></div>' +
+    '<button id="againBtn">再来一张</button>';
+  document.getElementById('againBtn').addEventListener('click', onAgain);
+
+  updateProgress();
+  drawBackground();          // 重铺背景 + 票面 + 涂层
+}
+
+/* 右上角进度：第 2/5 张 · 余额 480 P */
+let curBalance = 0;          // 当前展示的余额（进入时 = 已扣本张，开奖后 = 结算后）
+
+function updateProgress() {
+  const p = document.getElementById('progress');
+  if (!p) return;
+  if (TICKETS.length > 1) {
+    p.textContent = `第 ${idx + 1} / ${TICKETS.length} 张 · 余额 ${curBalance.toLocaleString()} P`;
+  } else {
+    p.textContent = `余额 ${curBalance.toLocaleString()} P`;
+  }
+  p.style.display = 'block';
+}
+
+/* 浮动提示 */
+let toastTimer = null;
+function showToast(text) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 1600);
+}
+
+/* 「再来一张」：有下一张就切过去，没有就提示回群购买 */
+async function onAgain(){
+  if (INF && INF.on && TICKETS[0] && TICKETS[0].inf && typeof genTicketJs === 'function'){
+    TICKETS.push(genTicketJs(INF));
+    loadTicket(TICKETS.length - 1);
+    return;
+  }
+
+  if (idx + 1 < TICKETS.length) {
+    const nxt = TICKETS[idx + 1];
+    if (nxt.cost) showToast(`购买成功！扣除 ${nxt.cost} P`);
+    loadTicket(idx + 1);
+    return;
+  }
+  const box = document.getElementById('result');
+  box.innerHTML =
+    '<div style="font-size:22px;font-weight:700;line-height:1.9;' +
+    'text-shadow:0 3px 16px rgba(0,0,0,.95),0 0 30px rgba(0,0,0,.8)">' +
+    '请返回群聊购买哦～</div>';
+}
+
+sc.addEventListener('mousedown', e => { drawing = true; last = null; scratchAt(toCanvas(e)); });
+sc.addEventListener('mousemove', e => { if (drawing) scratchAt(toCanvas(e)); });
+window.addEventListener('mouseup', () => { drawing = false; last = null; });
+sc.addEventListener('touchstart', e => { e.preventDefault(); drawing = true; last = null; scratchAt(toCanvas(e)); }, { passive: false });
+sc.addEventListener('touchmove', e => { e.preventDefault(); if (drawing) scratchAt(toCanvas(e)); }, { passive: false });
+sc.addEventListener('touchend', e => { e.preventDefault(); drawing = false; last = null; }, { passive: false });
+
+setInterval(() => {
+  if (revealed || !drawing) return;
+  if (++tick % 3) return;
+  if (ratioCleared() >= 0.50) reveal();     // 刮开 50% 就浮出「开奖」按钮
+}, 100);
+
+/* 启动 */
+/* 初始按钮绑定：原本只在 loadTicket 重建后才绑，导致第一张的「再来一张」点不动 */
+document.getElementById('drawBtn').addEventListener('click', openPrize);
+document.getElementById('againBtn').addEventListener('click', onAgain);
+/* 第一张的余额要在这里初始化，否则会显示 0 */
+curBalance = (typeof TICKET.balanceIn === 'number')
+             ? TICKET.balanceIn
+             : (TICKET.balance || 0);
+updateProgress();
+drawBackground();
+/* 首张也弹一次「购买成功」，与切张时的提示保持一致 */
+if (typeof TICKET.cost === 'number' && TICKET.cost > 0) {
+  showToast(`购买成功！扣除 ${TICKET.cost} P`);
+}
+</script>
+</body>
+</html>

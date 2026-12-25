@@ -1,0 +1,28 @@
+# build outputs
+build/
+app/build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+
+# local / IDE
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# signing & secrets（不要上传）
+keystore/
+keystore.properties
+*.jks
+*.keystore
+
+# 打包产物目录（881MB）
+dist/
+
+# OS
+.DS_Store
+Thumbs.db
